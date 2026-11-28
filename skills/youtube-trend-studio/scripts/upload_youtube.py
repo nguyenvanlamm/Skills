@@ -27,6 +27,7 @@ from pathlib import Path
 
 SCOPE_UPLOAD = "https://www.googleapis.com/auth/youtube.upload"
 SCOPE_CAPTIONS = "https://www.googleapis.com/auth/youtube.force-ssl"  # captions.insert needs it
+SCOPE_READONLY = "https://www.googleapis.com/auth/youtube.readonly"   # channels.list(mine) for --expect-channel
 DEFAULT_TOKEN = Path.home() / ".config" / "youtube-trend-studio" / "token.json"
 
 
@@ -127,6 +128,8 @@ def main() -> None:
     p.add_argument("--made-for-kids", action="store_true", help="declare the video as made for kids")
     p.add_argument("--synthetic-media", action="store_true",
                    help="declare realistic altered or synthetic content (YouTube's disclosure label)")
+    p.add_argument("--expect-channel", help="channel title or UC… id the token must belong to; the upload is "
+                   "refused if it signs in to another channel (one Google account often owns several)")
     p.add_argument("--client-secrets", default="client_secret.json")
     p.add_argument("--token", default=str(DEFAULT_TOKEN))
     p.add_argument("--dry-run", action="store_true", help="validate and print the request, upload nothing")
@@ -145,8 +148,20 @@ def main() -> None:
     except ImportError:
         fail("Missing libraries: pip install google-api-python-client google-auth-oauthlib google-auth-httplib2")
 
-    scopes = [SCOPE_UPLOAD] + ([SCOPE_CAPTIONS] if args.captions else [])
+    scopes = [SCOPE_UPLOAD] + ([SCOPE_CAPTIONS] if args.captions else []) + ([SCOPE_READONLY] if args.expect_channel else [])
     youtube = build("youtube", "v3", credentials=credentials(Path(args.client_secrets), Path(args.token), scopes))
+
+    if args.expect_channel:
+        try:
+            mine = youtube.channels().list(part="snippet", mine=True).execute().get("items", [])
+        except HttpError as err:
+            fail(f"Could not read the signed-in channel ({err.resp.status}); nothing was uploaded.")
+        want = args.expect_channel.strip().casefold()
+        names = [f'{c["snippet"]["title"]} ({c["id"]})' for c in mine]
+        if not any(want in (c["id"].casefold(), c["snippet"]["title"].strip().casefold()) for c in mine):
+            fail(f"The token belongs to {', '.join(names) or 'no channel'}, not '{args.expect_channel}'. "
+                 f"Nothing was uploaded. Delete {args.token} and sign in again, choosing the right channel.")
+        print(f"[upload] Channel: {names[0]}", file=sys.stderr)
 
     media = MediaFileUpload(args.file, chunksize=8 * 1024 * 1024, resumable=True)
     request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)

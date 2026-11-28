@@ -11,7 +11,7 @@
 | `fps` | `30` | |
 | `voice` | `en-US-AriaNeural` | Giọng edge-tts, ví dụ `vi-VN-HoaiMyNeural` |
 | `tts` | `edge` | `edge`, `cmd`, `files`, `silent`. Tham số `--tts` ghi đè |
-| `style` | | `bg`, `fg`, `muted`, `accent` (mã màu hex), `font`, `font_bold` (đường dẫn .ttf), `overlay` (0 đến 1, độ tối phủ lên ảnh nền) |
+| `style` | | `bg`, `fg`, `muted`, `accent` (mã màu hex), `font`, `font_bold` (đường dẫn .ttf; đường dẫn tương đối tính theo thư mục chứa storyboard, giống ảnh), `overlay` (0 đến 1, độ tối phủ lên ảnh nền) |
 | `scenes` | bắt buộc | Danh sách cảnh, theo thứ tự |
 
 Font mặc định được dò trong hệ thống (Noto Sans, DejaVu Sans, Arial, Segoe UI), đều có dấu tiếng Việt. Muốn nhận diện riêng thì đặt `style.font` và `style.font_bold` tới file .ttf có giấy phép dùng (Google Fonts là nguồn an toàn).

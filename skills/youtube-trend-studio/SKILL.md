@@ -208,8 +208,10 @@ So thời lượng với mục tiêu trong blueprint, xem các khung hình đã 
 ```bash
 python scripts/upload_youtube.py --file build/video.mp4 --title "..." \
   --description-file build/description.txt --tags "a,b,c" --category 27 --language vi \
-  --thumbnail build/thumbnail.png --captions build/captions.srt --dry-run
+  --thumbnail build/thumbnail.png --captions build/captions.srt --expect-channel "Tên kênh" --dry-run
 ```
+
+- Luôn truyền `--expect-channel` với tên kênh hoặc ID `UC…` của kênh cần đăng. Một tài khoản Google thường sở hữu nhiều kênh, và ở bước cấp quyền rất dễ chọn nhầm. Nếu token thuộc kênh khác, script dừng lại trước khi gửi file.
 
 - Mặc định là `private`. Người dùng xem lại trong YouTube Studio rồi tự bấm công khai, hoặc hẹn giờ bằng `--publish-at 2026-12-01T19:00:00+07:00`.
 - `--privacy public --confirm-public` chỉ dùng khi người dùng đã xem video và nói rõ là đăng công khai ngay.

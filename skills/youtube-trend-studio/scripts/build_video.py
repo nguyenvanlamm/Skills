@@ -339,6 +339,14 @@ def main() -> None:
         sys.exit("Resolution must use even numbers (e.g. 1920x1080 or 1080x1920).")
     fps = int(sb.get("fps", 30))
     style = {**DEFAULT_STYLE, **(sb.get("style") or {})}
+    for key in ("font", "font_bold"):  # relative font paths resolve against the storyboard, like images
+        if style.get(key):
+            font_path = Path(style[key])
+            if not font_path.is_absolute():
+                font_path = sb_path.parent / font_path
+            if not font_path.exists():
+                sys.exit(f"style.{key} not found: {font_path}")
+            style[key] = str(font_path)
     voice = args.voice or sb.get("voice") or "en-US-AriaNeural"
     provider = args.tts or sb.get("tts") or "edge"
     if provider == "cmd" and not args.tts_cmd:
@@ -349,7 +357,7 @@ def main() -> None:
         print("[warn] No TrueType font found; accented characters may not render. "
               "Set style.font to a .ttf path.", file=sys.stderr)
 
-    out = Path(args.out)
+    out = Path(args.out).resolve()  # absolute: scene posters in work/ must not resolve against the storyboard dir
     work = out / "work"
     work.mkdir(parents=True, exist_ok=True)
 
@@ -421,12 +429,19 @@ def main() -> None:
             bg_png, fg_png = work / f"{tag}_bg.png", work / f"{tag}_fg.png"
             bg.save(bg_png)
             fg_layer.save(fg_png)
-            zoom = f"1+0.08*on/{frames}" if i % 2 == 0 else f"1.08-0.08*on/{frames}"
+            # Slow zoom with a sub-pixel crop. zoompan snaps its crop box to whole pixels every
+            # frame, so a zoom this slow judders back and forth; perspective interpolates the
+            # fractional corners and the image glides.
+            z = f"(1+0.08*on/{frames})" if i % 2 == 0 else f"(1.08-0.08*on/{frames})"
+            x0, y0 = f"(W-W/{z})/2", f"(H-H/{z})/2"
+            x1, y1 = f"W-{x0}", f"H-{y0}"
             graph = (
-                f"[0:v]scale={w * 2}:{h * 2},zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-                f":d={frames}:s={w}x{h}:fps={fps}[bg];[bg][1:v]overlay=shortest=1,format=yuv420p[v]"
+                f"[0:v]format=gbrp,perspective=x0='{x0}':y0='{y0}':x1='{x1}':y1='{y0}':x2='{x0}':y2='{y1}'"
+                f":x3='{x1}':y3='{y1}':interpolation=cubic:eval=frame[bg];"
+                f"[bg][1:v]overlay,format=yuv420p[v]"
             )
-            cmd += ["-i", str(bg_png), "-loop", "1", "-framerate", str(fps), "-i", str(fg_png)]
+            cmd += ["-loop", "1", "-framerate", str(fps), "-i", str(bg_png),
+                    "-loop", "1", "-framerate", str(fps), "-i", str(fg_png)]
             audio_index = 2
         else:
             graph = "[0:v]format=yuv420p[v]"
