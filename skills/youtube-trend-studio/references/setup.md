@@ -34,7 +34,7 @@ API key chỉ đọc dữ liệu công khai. Nó không đụng được tới k
 1. Trong cùng project: **APIs & Services → OAuth consent screen**. Chọn **External**, điền tên ứng dụng và email.
 2. Ở phần **Test users**, thêm chính tài khoản Google sở hữu kênh.
 3. **Credentials → Create credentials → OAuth client ID**, loại **Desktop app**.
-4. Tải file JSON về, đổi tên thành `client_secret.json`, đặt trong thư mục dự án (hoặc chỉ đường dẫn bằng `--client-secrets`).
+4. Tải file JSON về, đổi tên thành `client_secret.json`, đặt trong thư mục dự án hoặc trong `~/.config/youtube-trend-studio/` (script tìm ở hai chỗ đó), hoặc chỉ đường dẫn bằng `--client-secrets`.
 5. Lần đầu chạy `upload_youtube.py`, trình duyệt mở ra. Đăng nhập đúng tài khoản chủ kênh và bấm cho phép. Nếu thấy cảnh báo "Google hasn't verified this app", chọn **Advanced → Go to ...**, vì đây là ứng dụng của chính bạn.
 
 Token được lưu tại `~/.config/youtube-trend-studio/token.json`. Đừng đưa `client_secret.json` và token lên git hay gửi cho người khác.

@@ -193,7 +193,16 @@ So thời lượng với mục tiêu trong blueprint, xem các khung hình đã 
 
 ## Giai đoạn 5: Đăng lên YouTube
 
-**Soạn metadata** vào `build/description.txt` và `build/metadata.json`:
+**Soạn metadata** vào `build/description.txt` và `build/metadata.json`. Script đăng đọc thẳng hai file này, nên mọi quyết định nằm ở đây:
+
+```json
+{"title": "...", "tags": ["...", "..."], "category": 27, "language": "vi",
+ "channel": "Tên kênh hoặc UC…", "privacy": "private", "publish_at": null,
+ "made_for_kids": false, "synthetic_media": false,
+ "model_channel": "Kênh mẫu", "topic": "Chủ đề"}
+```
+
+`channel` là kênh video phải lên, `model_channel` và `topic` đi vào nhật ký. Cách soạn từng phần:
 
 - **Tiêu đề**: theo kiểu trong blueprint, tối đa 100 ký tự, phần quan trọng nằm trong 60 ký tự đầu. Lời hứa trong tiêu đề phải được video thực hiện.
 - **Mô tả**: hai dòng đầu tóm tắt giá trị video. Tiếp theo là chương mục từ `chapters.txt` (YouTube yêu cầu chương đầu ở 00:00, ít nhất 3 chương, mỗi chương từ 10 giây), nguồn tham khảo, ghi công hình ảnh và nhạc.
@@ -203,16 +212,15 @@ So thời lượng với mục tiêu trong blueprint, xem các khung hình đã 
 
 **Dừng 3.** Đưa cho người dùng: file video, thumbnail, tiêu đề, mô tả, danh sách đoạn cần nghe kỹ, và chế độ đăng dự kiến. Nhờ họ xem hết video. Chờ họ đồng ý.
 
-**Đăng.** Chạy khô trước để bắt lỗi, rồi đăng thật:
+**Đăng.** Một lệnh đẩy cả thư mục build. Chạy khô trước để bắt lỗi, rồi bỏ `--dry-run` để đăng thật:
 
 ```bash
-python scripts/upload_youtube.py --file build/video.mp4 --title "..." \
-  --description-file build/description.txt --tags "a,b,c" --category 27 --language vi \
-  --thumbnail build/thumbnail.png --captions build/captions.srt --expect-channel "Tên kênh" --dry-run
+python scripts/upload_youtube.py --from videos/<slug>/build --log research/log.md --dry-run
 ```
 
-- Luôn truyền `--expect-channel` với tên kênh hoặc ID `UC…` của kênh cần đăng. Một tài khoản Google thường sở hữu nhiều kênh, và ở bước cấp quyền rất dễ chọn nhầm. Nếu token thuộc kênh khác, script dừng lại trước khi gửi file.
-
+- Script lấy `video.mp4`, `description.txt`, `captions.srt`, `thumbnail.jpg` hoặc `.png` trong thư mục, còn lại theo `metadata.json`. Tham số gõ trên dòng lệnh (`--privacy`, `--publish-at`, `--title`…) được ưu tiên hơn file. Khi cần chỉ định từng file, vẫn dùng được `--file`, `--title`, `--description-file`… như cũ.
+- Không có `channel` trong metadata (hoặc `--expect-channel`) thì script không đăng. Một tài khoản Google thường sở hữu nhiều kênh, và ở bước cấp quyền rất dễ chọn nhầm. Nếu token thuộc kênh khác, script dừng lại trước khi gửi file.
+- Đăng xong, script ghi `upload.json` vào thư mục build. Lần chạy sau trên cùng thư mục sẽ bị từ chối để không đăng trùng. Chỉ thêm `--again` khi người dùng thật sự muốn một bản thứ hai.
 - Mặc định là `private`. Người dùng xem lại trong YouTube Studio rồi tự bấm công khai, hoặc hẹn giờ bằng `--publish-at 2026-12-01T19:00:00+07:00`.
 - `--privacy public --confirm-public` chỉ dùng khi người dùng đã xem video và nói rõ là đăng công khai ngay.
 - Lần đầu chạy sẽ mở trình duyệt để người dùng đăng nhập và cấp quyền. Token lưu ở `~/.config/youtube-trend-studio/`.
@@ -221,7 +229,7 @@ Sau khi đăng, báo lại link video, link Studio, trạng thái thực tế v�
 
 Không đăng được từ môi trường hiện tại thì giao gói gồm `video.mp4`, `thumbnail.png`, `captions.srt`, `description.txt` kèm tiêu đề và tags để người dùng tự tải lên.
 
-**Ghi nhật ký.** Thêm một dòng vào `research/log.md`: ngày, kênh mẫu, chủ đề, tiêu đề, video ID. Lần chạy sau đọc file này để không lặp chủ đề, và sau vài tuần người dùng có dữ liệu để so video nào hiệu quả.
+**Ghi nhật ký.** `--log research/log.md` tự thêm một dòng sau mỗi lần đăng: ngày, kênh, kênh mẫu, chủ đề, tiêu đề, link, chế độ. Đăng tay trong Studio thì tự thêm dòng đó. Lần chạy sau đọc file này để không lặp chủ đề, và sau vài tuần người dùng có dữ liệu để so video nào hiệu quả.
 
 ## Làm nhiều video
 
