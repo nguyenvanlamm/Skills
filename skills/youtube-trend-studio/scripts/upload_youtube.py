@@ -98,6 +98,21 @@ def fill_from_build(args) -> dict:
     return meta
 
 
+def require_publish_check(folder: Path) -> None:
+    """--from only uploads a build that publish_check.py passed, and that has not changed since."""
+    check = folder / "publish_check.json"
+    how = f"Run publish_check.py {folder.parent} (add --check-only to keep hand-written fields), fix what it reports, then upload."
+    if not check.exists():
+        fail(f"{check} not found: the upload fields have not been checked. {how}")
+    result = json.loads(check.read_text(encoding="utf-8"))
+    if not result.get("passed"):
+        fail(f"publish_check.py found errors in this build: {'; '.join(result.get('errors') or [])[:400]} {how}")
+    stale = [n for n in ("video.mp4", "metadata.json", "description.txt")
+             if (folder / n).exists() and (folder / n).stat().st_mtime > check.stat().st_mtime + 1]
+    if stale:
+        fail(f"{', '.join(stale)} changed after the last publish check. {how}")
+
+
 def append_log(path: Path, meta: dict, title: str, result: dict) -> None:
     """One row per upload, so later runs avoid repeat topics and can compare results."""
     fresh = not path.exists()
@@ -215,13 +230,44 @@ def main() -> None:
                    help="OAuth client file (default: ./client_secret.json, then ~/.config/youtube-trend-studio/)")
     p.add_argument("--token", default=str(DEFAULT_TOKEN))
     p.add_argument("--dry-run", action="store_true", help="validate and print the request, upload nothing")
+    p.add_argument("--skip-check", action="store_true",
+                   help="with --from: upload although publish_check.py has not passed on this build")
+    p.add_argument("--auth-check", action="store_true",
+                   help="sign in, print which channel the token belongs to, upload nothing; with "
+                   "--expect-channel it also fails when that is another channel")
     args = p.parse_args()
+
+    if args.auth_check:
+        try:
+            from googleapiclient.discovery import build
+        except ImportError:
+            fail("Missing libraries: pip install google-api-python-client google-auth-oauthlib google-auth-httplib2")
+        # Ask for every scope an upload can need, so the first real upload does not open the browser again.
+        scopes = [SCOPE_UPLOAD, SCOPE_CAPTIONS, SCOPE_READONLY]
+        client_secrets = Path(args.client_secrets or default_client_secrets())
+        youtube = build("youtube", "v3", credentials=credentials(client_secrets, Path(args.token), scopes))
+        mine = youtube.channels().list(part="snippet,statistics", mine=True).execute().get("items", [])
+        found = [{"title": c["snippet"]["title"], "id": c["id"], "handle": c["snippet"].get("customUrl"),
+                  "videos": c.get("statistics", {}).get("videoCount")} for c in mine]
+        ok = None
+        if args.expect_channel:
+            want = unicodedata.normalize("NFC", args.expect_channel).strip().casefold()
+            ok = any(want in (unicodedata.normalize("NFC", str(v)).strip().casefold()
+                              for v in (c["title"], c["id"], c["handle"]) if v) for c in found)
+        print(json.dumps({"auth_check": True, "token": args.token, "channels": found,
+                          "expected": args.expect_channel, "match": ok}, ensure_ascii=False, indent=2))
+        if ok is False:
+            fail(f"The token belongs to another channel, not '{args.expect_channel}'. Delete {args.token} "
+                 "and run --auth-check again, choosing the right channel in the browser.")
+        return
 
     meta: dict = {}
     record: Path | None = None
     if args.from_dir:
         meta = fill_from_build(args)
         record = Path(args.from_dir) / "upload.json"
+        if not args.skip_check:
+            require_publish_check(Path(args.from_dir))
         if record.exists() and not args.again:
             prev = json.loads(record.read_text(encoding="utf-8"))
             fail(f"This build was already uploaded: {prev.get('url')} on {prev.get('uploaded_at')}. "

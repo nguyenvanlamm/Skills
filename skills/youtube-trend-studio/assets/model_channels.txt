@@ -1,0 +1,9 @@
+# Kênh mẫu của Đo Thế Giới, mỗi dòng một handle. `yt_research.py watch` đọc file này.
+# Giữ khớp với bảng ở mục 4 của references/channel.md.
+@tconnectkhampha
+@geospacez
+@geocartovia
+@xbgiaithich
+@toadoxua
+@krkienthuc
+@atlastihon

@@ -4,8 +4,12 @@
 Subcommands
   find     Rank young, fast-growing channels for a set of keywords.
   analyze  Summarise one channel's recent uploads (format signals).
+  watch    Recent outliers across a list of channels, flagged when new since the last run.
+  videos   Breakout videos for keywords, from any channel (views far above the subscriber count).
+  suggest  What viewers type: YouTube search suggestions for seed phrases. No API key, no quota.
 
-Auth   An API key in $YOUTUBE_API_KEY or --api-key. Read-only, public data.
+Auth   An API key in $YOUTUBE_API_KEY, --api-key, or ~/.config/youtube-trend-studio/youtube_api_key.
+       Read-only, public data.
 Quota  search.list costs 100 units per page; every other call here costs 1.
        The default project quota is 10,000 units/day, so keep --pages low.
 
@@ -13,6 +17,9 @@ Examples
   python yt_research.py find -k "lịch sử thế giới" -k "giải thích khoa học" \
       --region VN --lang vi --max-channel-age 180 --out research/
   python yt_research.py analyze @somehandle --recent 30 --out research/
+  python yt_research.py watch --out research/
+  python yt_research.py videos -k "so sánh diện tích" --region VN --lang vi --out research/
+  python yt_research.py suggest "tại sao việt nam" "nước nào" --lang vi --region VN
 """
 from __future__ import annotations
 
@@ -448,6 +455,177 @@ def cmd_analyze(args, client: Client) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# watch
+# --------------------------------------------------------------------------- #
+DEFAULT_CHANNELS = Path(__file__).resolve().parent.parent / "assets" / "model_channels.txt"
+
+
+def read_channel_list(args) -> list[str]:
+    refs = list(args.channel)
+    if not refs:
+        path = Path(args.channels_file)
+        if not path.exists():
+            sys.exit(f"No channels given and {path} does not exist.")
+        refs = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+    return refs
+
+
+def cmd_watch(args, client: Client) -> None:
+    now = dt.datetime.now(UTC)
+    out = Path(args.out)
+    prev_path = out / "outliers.json"
+    seen: set[str] = set()
+    prev_date = None
+    if prev_path.exists():
+        prev = json.loads(prev_path.read_text(encoding="utf-8"))
+        seen = set(prev.get("seen_ids", []))
+        prev_date = (prev.get("generated") or "")[:10]
+    rows, weak_rows, channels = [], [], []
+    for ref in read_channel_list(args):
+        ch = resolve_channel(client, ref)
+        videos = fetch_recent_videos(client, ch.pop("uploads_playlist"), args.recent)
+        if not videos:
+            continue
+        stats = summarise_videos(videos)
+        median = stats["median_views"] or 1
+        channels.append({**ch, **stats})
+        for v in videos:
+            age = (now - parse_time(v["published"])).days
+            item = {"channel": ch["title"], "channel_url": ch["url"], "x_median": round(v["views"] / median, 1),
+                    "age_days": age, "new": v["id"] not in seen,
+                    **{k: v[k] for k in ("id", "title", "views", "duration_s", "published", "url", "thumbnail")}}
+            if age <= args.days and item["x_median"] >= args.min_x:
+                rows.append(item)
+            elif age <= args.days and age >= 3 and item["x_median"] <= 0.5:
+                weak_rows.append(item)
+    rows.sort(key=lambda r: r["x_median"], reverse=True)
+    weak_rows.sort(key=lambda r: r["x_median"])
+    lines = [
+        f"# Outliers across the model channels ({now.date().isoformat()})",
+        "",
+        f"Uploads from the last {args.days} days at {args.min_x}x their channel's median or more. "
+        f"Previous run: {prev_date or 'none'}. API units used: {client.units}",
+        "",
+        "| Channel | Subs | Median views | Uploads/wk | Last upload |",
+        "|---|---|---|---|---|",
+    ]
+    for c in channels:
+        lines.append(f"| [{c['title']}]({c['url']}) | {fmt_num(c['subscribers']) if c['subscribers'] is not None else 'hidden'} | "
+                     f"{fmt_num(c['median_views'])} | {c['uploads_per_week'] or '-'} | {c['last_upload']} |")
+    lines += ["", "## What is winning", ""]
+    for r in rows[: args.top]:
+        lines.append(f"- {'**NEW** ' if r['new'] and prev_date else ''}{r['x_median']}x | {fmt_num(r['views'])} views | "
+                     f"{fmt_dur(r['duration_s'])} | {r['age_days']}d ago | {r['channel']}: {r['title']} ({r['url']})")
+    if not rows:
+        lines.append("- nothing above the threshold; lower --min-x or widen --days")
+    if len(rows) > args.top:
+        lines.append(f"- … {len(rows) - args.top} more in outliers.json")
+    lines += ["", "## What is losing (at most 0.5x median, at least 3 days old)", ""]
+    for r in weak_rows[:15]:
+        lines.append(f"- {r['x_median']}x | {fmt_num(r['views'])} views | {fmt_dur(r['duration_s'])} | {r['channel']}: {r['title']}")
+    if not weak_rows:
+        lines.append("- none")
+    payload = {"generated": now.isoformat(), "previous": prev_date, "channels": channels, "outliers": rows,
+               "underperformers": weak_rows, "seen_ids": sorted(seen | {r["id"] for r in rows})}
+    write_outputs(args.out, "outliers", payload, lines)
+
+
+# --------------------------------------------------------------------------- #
+# videos
+# --------------------------------------------------------------------------- #
+def cmd_videos(args, client: Client) -> None:
+    now = dt.datetime.now(UTC)
+    keywords = [k.strip() for raw in args.keyword for k in raw.split(",") if k.strip()]
+    if not keywords:
+        sys.exit("Give at least one --keyword.")
+    after = (now - dt.timedelta(days=args.published_within)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found: dict[str, set[str]] = {}
+    for kw in keywords:
+        data = client.get("search", cost=100, part="snippet", type="video", q=kw, order="viewCount",
+                          publishedAfter=after, maxResults=50, regionCode=args.region, relevanceLanguage=args.lang,
+                          videoDuration=None if args.duration == "any" else args.duration)
+        for item in data.get("items", []):
+            found.setdefault(item["id"]["videoId"], set()).add(kw)
+    videos = []
+    for batch in chunks(list(found), 50):
+        data = client.get("videos", part="snippet,statistics,contentDetails", id=",".join(batch))
+        for it in data.get("items", []):
+            sn, st = it.get("snippet", {}), it.get("statistics", {})
+            videos.append({"id": it["id"], "url": f"https://www.youtube.com/watch?v={it['id']}", "title": sn.get("title", ""),
+                           "channel_id": sn.get("channelId"), "published": sn.get("publishedAt"),
+                           "views": to_int(st.get("viewCount")),
+                           "duration_s": parse_duration(it.get("contentDetails", {}).get("duration")),
+                           "language": sn.get("defaultAudioLanguage") or sn.get("defaultLanguage"),
+                           "keywords": sorted(found[it["id"]])})
+    channels = fetch_channels(client, sorted({v["channel_id"] for v in videos if v["channel_id"]}), now)
+    rows = []
+    for v in videos:
+        ch = channels.get(v["channel_id"])
+        if not ch or v["views"] < args.min_views:
+            continue
+        subs = ch["subscribers"]
+        days = max((now - parse_time(v["published"])).total_seconds() / 86400, 0.5)
+        v.update(channel=ch["title"], channel_url=ch["url"], subscribers=subs, channel_age_days=ch["age_days"],
+                 views_per_sub=round(v["views"] / subs, 1) if subs else None, views_per_day=int(v["views"] / days))
+        rows.append(v)
+    # Reach beyond the channel's own audience first; hidden subscriber counts sort last.
+    rows.sort(key=lambda r: (r["views_per_sub"] is not None, r["views_per_sub"] or 0, r["views"]), reverse=True)
+    rows = rows[: args.top]
+    lines = [
+        f"# Breakout videos ({now.date().isoformat()})",
+        "",
+        f"Keywords: {', '.join(keywords)} | region={args.region or '-'} lang={args.lang or '-'} | last "
+        f"{args.published_within} days | at least {fmt_num(args.min_views)} views | API units used: {client.units}",
+        "",
+        "Views/sub above 1 means the video travelled beyond the channel's subscribers. The search returns the "
+        "50 most-viewed matches per keyword, so this is a sample, not the whole market.",
+        "",
+        "| Views/sub | Views | Views/day | Length | Channel (subs, age) | Title | Keyword |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        subs = fmt_num(r["subscribers"]) if r["subscribers"] is not None else "hidden"
+        title = r["title"].replace("|", "/")
+        lines.append(f"| {r['views_per_sub'] if r['views_per_sub'] is not None else '-'} | {fmt_num(r['views'])} | "
+                     f"{fmt_num(r['views_per_day'])} | {fmt_dur(r['duration_s'])} | [{r['channel']}]({r['channel_url']}) "
+                     f"({subs}, {r['channel_age_days']}d) | [{title}]({r['url']}) | {', '.join(r['keywords'])} |")
+    if not rows:
+        lines.append("| - | No video passed the filters. |||||")
+    write_outputs(args.out, args.name, {"generated": now.isoformat(), "keywords": keywords, "videos": rows}, lines)
+
+
+# --------------------------------------------------------------------------- #
+# suggest
+# --------------------------------------------------------------------------- #
+def cmd_suggest(args, client=None) -> None:
+    """YouTube's own search box suggestions. Unofficial endpoint: a demand hint, with no volumes."""
+    out: dict[str, list[str]] = {}
+    for seed in args.seed:
+        url = "https://suggestqueries.google.com/complete/search?" + urllib.parse.urlencode(
+            {"client": "firefox", "ds": "yt", "hl": args.lang, "gl": args.region, "q": seed})
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read()
+            data = json.loads(raw.decode(resp.headers.get_content_charset() or "utf-8", "replace"))
+            out[seed] = [s for s in data[1] if s != seed]
+        except Exception as err:
+            print(f"[suggest] '{seed}' failed: {err}", file=sys.stderr)
+            out[seed] = []
+    lines = [f"# What viewers type ({dt.date.today().isoformat()}, {args.region}/{args.lang})", "",
+             "From YouTube's search box. Order is YouTube's; there are no volumes.", ""]
+    for seed, items in out.items():
+        lines.append(f"**{seed}**")
+        lines += [f"- {s}" for s in items] or ["- (nothing)"]
+        lines.append("")
+    if args.out:
+        write_outputs(args.out, "suggest", {"generated": dt.date.today().isoformat(), "suggestions": out}, lines)
+    else:
+        print("\n".join(lines))
+
+
+# --------------------------------------------------------------------------- #
 def write_outputs(out_dir: str, stem: str, payload: dict, md_lines: list[str]) -> None:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -458,9 +636,23 @@ def write_outputs(out_dir: str, stem: str, payload: dict, md_lines: list[str]) -
     print(f"[saved] {out / (stem + '.md')} and {out / (stem + '.json')}", file=sys.stderr)
 
 
+KEY_FILE = Path.home() / ".config" / "youtube-trend-studio" / "youtube_api_key"
+
+
+def stored_api_key() -> str | None:
+    """The key saved in KEY_FILE: the first line that is not blank or a # comment."""
+    if not KEY_FILE.exists():
+        return None
+    for line in KEY_FILE.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return None
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--api-key", default=os.environ.get("YOUTUBE_API_KEY"))
+    p.add_argument("--api-key", default=os.environ.get("YOUTUBE_API_KEY") or stored_api_key())
     sub = p.add_subparsers(dest="cmd", required=True)
 
     f = sub.add_parser("find", help="find young channels with momentum")
@@ -484,11 +676,39 @@ def main() -> None:
     a.add_argument("--recent", type=int, default=30)
     a.add_argument("--out", default="research")
 
+    w = sub.add_parser("watch", help="recent outliers across a list of channels")
+    w.add_argument("channel", nargs="*", help="channels (default: the list in --channels-file)")
+    w.add_argument("--channels-file", default=str(DEFAULT_CHANNELS))
+    w.add_argument("--days", type=int, default=30, help="only uploads from the last N days")
+    w.add_argument("--min-x", type=float, default=2.0, help="times the channel median to count as an outlier")
+    w.add_argument("--recent", type=int, default=40, help="uploads sampled per channel")
+    w.add_argument("--top", type=int, default=30, help="outliers listed in the markdown (the JSON keeps all)")
+    w.add_argument("--out", default="research")
+
+    v = sub.add_parser("videos", help="breakout videos for keywords, any channel")
+    v.add_argument("-k", "--keyword", action="append", default=[], help="repeatable; 100 quota units each")
+    v.add_argument("--region", default=None)
+    v.add_argument("--lang", default=None)
+    v.add_argument("--published-within", type=int, default=30)
+    v.add_argument("--min-views", type=int, default=5000)
+    v.add_argument("--duration", choices=["any", "short", "medium", "long"], default="any")
+    v.add_argument("--top", type=int, default=40)
+    v.add_argument("--name", default="video_outliers", help="output file stem")
+    v.add_argument("--out", default="research")
+
+    g = sub.add_parser("suggest", help="YouTube search suggestions for seed phrases (no key, no quota)")
+    g.add_argument("seed", nargs="+")
+    g.add_argument("--lang", default="vi")
+    g.add_argument("--region", default="VN")
+    g.add_argument("--out", default=None, help="also save suggest.md/json here")
+
     args = p.parse_args()
+    if args.cmd == "suggest":
+        return cmd_suggest(args)
     if not args.api_key:
-        sys.exit("Missing API key. Set $YOUTUBE_API_KEY or pass --api-key (see references/setup.md).")
+        sys.exit(f"Missing API key. Set $YOUTUBE_API_KEY, pass --api-key, or put the key in {KEY_FILE} (see references/setup.md).")
     client = Client(args.api_key)
-    {"find": cmd_find, "analyze": cmd_analyze}[args.cmd](args, client)
+    {"find": cmd_find, "analyze": cmd_analyze, "watch": cmd_watch, "videos": cmd_videos}[args.cmd](args, client)
 
 
 if __name__ == "__main__":

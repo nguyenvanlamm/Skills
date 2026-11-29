@@ -67,3 +67,7 @@ Chữ dài quá sẽ tự thu nhỏ cho vừa, nhưng chữ nhỏ là dấu hi�
   "narration": "Ánh sáng rời Mặt Trời phải mất hơn tám phút mới tới được mắt bạn. Nghĩa là mỗi lần ngẩng lên, bạn đang nhìn về quá khứ."
 }
 ```
+
+## Khối `map` cho Short bản đồ
+
+Storyboard của Short bản đồ có thêm khối `map` ở gốc (mặc định chung) và trong từng cảnh (mô tả hình). `build_video.py` bỏ qua khối này; `map_short.py` đọc nó để tạo lời đọc và clip, rồi điền trường `video` của cảnh. Các kiểu cảnh và trường nằm ở `references/map-short.md`.
